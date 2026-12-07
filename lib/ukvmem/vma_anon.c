@@ -27,6 +27,50 @@ static __vaddr_t vma_op_anon_get_base(struct uk_vas *vas __unused,
 }
 #endif /* CONFIG_LIBUKVMEM_ANON_BASE */
 
+/*
+ * Zero @len bytes at @ptr, both page-aligned.  This is an ISR source,
+ * built without SIMD registers (the fault handler saves only the general
+ * ones), and memset_isr() stores a byte at a time: a 4 KiB page took
+ * 4096 stores.  On arm64 DC ZVA zeroes a block (64 bytes on most cores)
+ * per instruction, without reading the line first; where it is
+ * prohibited (DCZID_EL0.DZP), pairs of zero registers are stored.
+ */
+static inline void anon_zero(void *ptr, __sz len)
+{
+#if defined(__aarch64__)
+	__uptr p = (__uptr)ptr, end = p + len;
+	__u64 dczid;
+
+	__asm__ __volatile__("mrs %0, dczid_el0" : "=r"(dczid));
+	if (!(dczid & 0x10)) {
+		/* DCZID_EL0.BS: log2 of the block size in 4-byte words */
+		__sz bs = 4UL << (dczid & 0xf);
+
+		if (!(p & (bs - 1)) && !(len & (bs - 1))) {
+			for (; p < end; p += bs)
+				__asm__ __volatile__("dc zva, %0"
+						     : : "r"(p) : "memory");
+			return;
+		}
+	}
+	for (; p < end; p += 64)
+		__asm__ __volatile__("stp xzr, xzr, [%0]\n\t"
+				     "stp xzr, xzr, [%0, #16]\n\t"
+				     "stp xzr, xzr, [%0, #32]\n\t"
+				     "stp xzr, xzr, [%0, #48]"
+				     : : "r"(p) : "memory");
+#elif defined(__x86_64__)
+	unsigned long n = len / 8;
+
+	__asm__ __volatile__("rep stosq"
+			     : "+D"(ptr), "+c"(n)
+			     : "a"(0UL)
+			     : "memory");
+#else
+	memset_isr(ptr, 0, len);
+#endif
+}
+
 static int vma_op_anon_fault(struct uk_vma *vma, struct uk_vm_fault *fault)
 {
 	struct uk_pagetable * const pt = vma->vas->pt;
@@ -59,7 +103,7 @@ static int vma_op_anon_fault(struct uk_vma *vma, struct uk_vm_fault *fault)
 #if CONFIG_LIBUKPERFSTAT
 		t2 = uk_perfstat_now();
 #endif /* CONFIG_LIBUKPERFSTAT */
-		memset_isr((void *)vaddr, 0, fault->len);
+		anon_zero((void *)vaddr, fault->len);
 #if CONFIG_LIBUKPERFSTAT
 		t3 = uk_perfstat_now();
 #endif /* CONFIG_LIBUKPERFSTAT */
