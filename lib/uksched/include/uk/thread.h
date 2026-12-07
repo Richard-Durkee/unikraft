@@ -84,6 +84,14 @@ struct uk_thread {
 	__nsec exec_time;		/**< Time the thread was scheduled */
 	const char *name;		/**< Reference to thread name */
 	UK_TAILQ_ENTRY(struct uk_thread) thread_list;
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+	/* Counter ticks the thread spent switched out, and when it was last
+	 * switched out (0 if not counted): system calls leave that out
+	 * (see <uk/syscall_stats.h>)
+	 */
+	__u64 syscall_stats_offcpu;
+	__u64 syscall_stats_out;
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 };
 
 UK_TAILQ_HEAD(uk_thread_list, struct uk_thread);

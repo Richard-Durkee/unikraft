@@ -45,6 +45,9 @@
 #if CONFIG_LIBSYSCALL_SHIM_STRACE
 #include <uk/print.h>
 #endif /* CONFIG_LIBSYSCALL_SHIM_STRACE */
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+#include <uk/syscall_stats.h>
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 
 /**
  * This is a convenience structure. The earlier architecture specific system
@@ -65,6 +68,49 @@ struct uk_syscall_ctx {
 	__uptr auxsp;
 };
 
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+/* One call being counted (see <uk/syscall_stats.h>) */
+struct syscall_stats_call {
+	struct uk_thread *thread;
+	long nr;
+	__u64 start;
+	__u64 offcpu;
+	__u32 gen;
+};
+
+static inline void syscall_stats_begin(struct syscall_stats_call *c,
+				       struct ukarch_execenv *execenv)
+{
+	/* After the system context load: x86 finds the thread through GS */
+	c->thread = uk_thread_current();
+	if (unlikely(!c->thread))
+		return;
+	c->nr = _UK_EXECENV_REGS_GET(execenv, __syscall_rsyscall);
+	c->gen = uk_syscall_stats_gen;
+	c->offcpu = c->thread->syscall_stats_offcpu;
+	c->start = uk_syscall_stats_now();
+}
+
+static inline void syscall_stats_end(const struct syscall_stats_call *c)
+{
+	__u64 ticks, offcpu;
+
+	/* Started or stopped meanwhile: the ticks may span a counter jump */
+	if (unlikely(!c->thread || !uk_syscall_stats_enabled ||
+		     c->gen != uk_syscall_stats_gen))
+		return;
+	ticks = uk_syscall_stats_now() - c->start;
+	offcpu = c->thread->syscall_stats_offcpu - c->offcpu;
+	ticks = (offcpu < ticks) ? ticks - offcpu : 0;
+	uk_syscall_stats.count++;
+	uk_syscall_stats.ticks += ticks;
+	if ((unsigned long)c->nr < UK_SYSCALL_STATS_NR) {
+		uk_syscall_stats.nr_count[c->nr]++;
+		uk_syscall_stats.nr_ticks[c->nr] += ticks;
+	}
+}
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
+
 void ukplat_syscall_handler(struct uk_syscall_ctx *usc)
 {
 	struct uk_syscall_enter_ctx enter_ctx;
@@ -74,6 +120,10 @@ void ukplat_syscall_handler(struct uk_syscall_ctx *usc)
 #if CONFIG_LIBSYSCALL_SHIM_HANDLER_ULTLS
 	struct uk_thread *t;
 #endif /* CONFIG_LIBSYSCALL_SHIM_HANDLER_ULTLS */
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+	struct syscall_stats_call stats_call;
+	int stats_on;
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 
 	UK_ASSERT(usc);
 
@@ -103,8 +153,18 @@ void ukplat_syscall_handler(struct uk_syscall_ctx *usc)
 				  UK_SYSCALL_ENTER_CTX_BINARY_SYSCALL);
 	uk_syscall_entertab_run(&enter_ctx);
 
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+	stats_on = uk_syscall_stats_enabled;
+	if (unlikely(stats_on))
+		syscall_stats_begin(&stats_call, execenv);
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 	_UK_EXECENV_REGS_SET(execenv, __syscall_rret0,
 			     uk_syscall6_do_e(execenv));
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+	/* Before the exit table, which may run signal handlers */
+	if (unlikely(stats_on))
+		syscall_stats_end(&stats_call);
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 
 	uk_syscall_exit_ctx_init(&exit_ctx,
 				 execenv, uk_syscall_nested_depth,

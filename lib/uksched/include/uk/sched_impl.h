@@ -43,6 +43,9 @@
 #define __UK_SCHED_IMPL_H__
 
 #include <uk/sched.h>
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+#include <uk/syscall_stats.h>
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 
 #if CONFIG_LIBUKSCHED_STATS
 #include <string.h>
@@ -130,7 +133,19 @@ void uk_sched_thread_switch(struct uk_thread *next)
 	 * typically on a timer IRQ, so then ECTX saving/restoring is definetely
 	 * necessary.
 	 */
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+	if (unlikely(uk_syscall_stats_enabled))
+		prev->syscall_stats_out = uk_syscall_stats_now();
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 	ukarch_ctx_switch(&prev->ctx, &next->ctx);
+#if CONFIG_LIBSYSCALL_SHIM_STATS
+	/* Back on @prev, which a later switch resumed */
+	if (unlikely(prev->syscall_stats_out)) {
+		prev->syscall_stats_offcpu +=
+			uk_syscall_stats_now() - prev->syscall_stats_out;
+		prev->syscall_stats_out = 0;
+	}
+#endif /* CONFIG_LIBSYSCALL_SHIM_STATS */
 }
 
 /* These should be used to instrument a scheduler implementation for

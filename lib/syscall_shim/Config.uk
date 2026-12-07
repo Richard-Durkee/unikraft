@@ -47,6 +47,19 @@ if LIBSYSCALL_SHIM
 			call and restores it afterwards. This enables the use
 			of different TLS pointers of userland code.
 
+	config LIBSYSCALL_SHIM_STATS
+		bool "Count binary system calls and their time"
+		default n
+		depends on LIBSYSCALL_SHIM_HANDLER
+		depends on LIBUKSCHED
+		help
+			Counts binary system calls, in total and per system
+			call number, with the time each took (less the time
+			its thread was switched out). Off until
+			uk_syscall_stats_start() turns it on: compiled in
+			but off, a system call costs one more load and
+			branch. See <uk/syscall_stats.h>.
+
 	menu "Debugging"
 		config LIBSYSCALL_SHIM_DEBUG_SYSCALLS
 			bool "Debug message for system calls"
