@@ -104,6 +104,15 @@ config LIBUKVMEM_DEVFS_MAPS
 		of Linux's /proc/self/maps.  glibc reads /proc/self/maps to
 		find the main thread's stack; link it to /dev/maps.
 
+config LIBUKVMEM_STATS
+	bool "Count page faults and the pages they map"
+	default n
+	help
+		Counts the page faults ukvmem handles, the pages they map
+		and the time they took. Off until uk_vmem_stats_start()
+		turns it on: compiled in but off, a fault costs one more
+		load and branch. See <uk/vmem_stats.h>.
+
 config LIBUKVMEM_TEST
 	bool "Enable unit tests"
 	default n

@@ -23,6 +23,12 @@
 #include <uk/assert.h>
 #include <uk/list.h>
 #include <uk/config.h>
+#if CONFIG_LIBUKVMEM_STATS
+#include <uk/vmem_stats.h>
+
+struct uk_vmem_stats uk_vmem_stats;
+int uk_vmem_stats_enabled;
+#endif /* CONFIG_LIBUKVMEM_STATS */
 
 /*
  * Pointer to currently active virtual address space.
@@ -1187,6 +1193,12 @@ int vmem_pagefault(__vaddr_t vaddr, unsigned int type,
 	unsigned int lvl = UK_PAGING_PAGE_LEVEL;
 	unsigned long flags;
 	int rc;
+#if CONFIG_LIBUKVMEM_STATS
+	__u64 stats_start = 0;
+
+	if (unlikely(uk_vmem_stats_enabled))
+		stats_start = uk_vmem_stats_now();
+#endif /* CONFIG_LIBUKVMEM_STATS */
 
 	/* Check if a virtual address space is set */
 	vas = uk_vas_get_active();
@@ -1245,7 +1257,17 @@ int vmem_pagefault(__vaddr_t vaddr, unsigned int type,
 	UK_ASSERT(vbase + UK_PAGING_PAGE_Lx_SIZE(lvl) >= ctx.vma->start &&
 		  vbase + UK_PAGING_PAGE_Lx_SIZE(lvl) <= ctx.vma->end);
 
-	return uk_paging_page_mapx(pt, vbase, 0, 1, ctx.vma->attr,
-				UK_PAGING_PAGE_FLAG_SIZE(lvl) | flags, &mapx);
+	rc = uk_paging_page_mapx(pt, vbase, 0, 1, ctx.vma->attr,
+				 UK_PAGING_PAGE_FLAG_SIZE(lvl) | flags, &mapx);
+#if CONFIG_LIBUKVMEM_STATS
+	/* Not if it was turned on meanwhile: there is no start time */
+	if (unlikely(stats_start && uk_vmem_stats_enabled) && rc == 0) {
+		uk_vmem_stats.faults++;
+		uk_vmem_stats.pages += UK_PAGING_PAGE_Lx_SIZE(lvl) >>
+				       UK_PAGING_PAGE_SHIFT;
+		uk_vmem_stats.ticks += uk_vmem_stats_now() - stats_start;
+	}
+#endif /* CONFIG_LIBUKVMEM_STATS */
+	return rc;
 }
 #endif /* CONFIG_LIBUKPAGING */
