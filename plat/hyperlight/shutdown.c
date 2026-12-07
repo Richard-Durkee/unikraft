@@ -28,6 +28,7 @@
 #include <hyperlight/dispatch.h>
 #include <hyperlight/hcall.h>
 #include <hyperlight/outb.h>
+#include <hyperlight/profile.h>
 #include <hyperlight/setup.h>
 #include <hyperlight/step.h>
 #include <hyperlight/transport.h>
@@ -169,6 +170,7 @@ static void hyperlight_report_exit(void)
 	 * reported yet: that goes out with a Yield, and none follows.
 	 */
 	hyperlight_step_flush();
+	hyperlight_profile_report();
 	p[0].type = HL_PV_HLINT;
 	p[0].i32_val = hl_exit_code;
 	(void)hl_hcall_int("Exited", p, 1, &out);

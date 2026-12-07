@@ -35,6 +35,7 @@
 #include <hyperlight/dispatch.h>
 #include <hyperlight/hcall.h>
 #include <hyperlight/postcard.h>
+#include <hyperlight/profile.h>
 #include <hyperlight/resolv.h>
 #include <hyperlight/step.h>
 #include <hyperlight/time.h>
@@ -1269,6 +1270,7 @@ static __noreturn void hl_yield_thread_fn(void)
 	 * Every later entry comes back through hyperlight_dispatch_function
 	 * on this thread and reaches the pump.
 	 */
+	hyperlight_profile_report();
 	hl_emit_yield(hl_ns_until(hl_boot_wakeup));
 	hyperlight_halt_boot_done();
 }
@@ -1328,7 +1330,8 @@ static int hl_state_take(const __u8 **p, const __u8 *end, void *out, __sz n)
 /* What a restored guest needs from its new host, in one host call
  * rather than one each: GetResumeState's reply is the wall clock (u64
  * ns), then the mount table and the resolver configuration, each a u32
- * length and its bytes, as GetMounts and GetResolvConf would answer.
+ * length and its bytes, as GetMounts and GetResolvConf would answer,
+ * and a byte of flags (bit 0: the guest counters, see profile.c).
  * -1 if the host has no GetResumeState, or the reply is malformed.
  */
 static int hl_resume_state(void)
@@ -1342,7 +1345,7 @@ static int hl_resume_state(void)
 
 	buf = cap ? uk_malloc(uk_alloc_get_default(), cap) : NULL;
 	if (unlikely(!buf))
-		return -1;
+		goto out;
 	if (hl_hcall_vecbytes("GetResumeState", NULL, 0, buf, cap, &len) < 0)
 		goto out;
 	p = buf;
@@ -1357,6 +1360,12 @@ static int hl_resume_state(void)
 	    (__sz)(end - p) < resolv_len)
 		goto out;
 	resolv = p;
+	p += resolv_len;
+
+	/* Then a byte of flags, from a host that has them: bit 0 asks for
+	 * the guest counters (profile.c).  None, none asked for.
+	 */
+	hyperlight_profile_set(p < end && (*p & 1));
 
 #ifdef CONFIG_LIBHOSTFS
 	hostfs_resume_list((const char *)mounts, mounts_len);
@@ -1374,6 +1383,9 @@ static int hl_resume_state(void)
 	hyperlight_resolv_apply_text((const char *)resolv, resolv_len);
 	rc = 0;
 out:
+	/* A reply that could not be read does not ask for the counters */
+	if (rc < 0)
+		hyperlight_profile_set(0);
 	uk_free(uk_alloc_get_default(), buf);
 	return rc;
 }

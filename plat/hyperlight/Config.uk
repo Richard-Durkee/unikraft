@@ -76,4 +76,23 @@ config HYPERLIGHT_STEP
 	  present, so there is no prompt: a kernel with threads but without
 	  the step model could not run a guest function at all.
 
+config HYPERLIGHT_PROFILE
+	bool "Guest counters for the host's profile"
+	default n
+	depends on HYPERLIGHT_STEP && LIBSYSCALL_SHIM_HANDLER && LIBUKVMEM
+	depends on LIBUKLIBPARAM
+	select LIBSYSCALL_SHIM_STATS
+	select LIBUKVMEM_STATS
+	help
+	  Count page faults (copy-on-write and demand faults, the pages
+	  they map, their time) and system calls (per number, with their
+	  time less the time switched out), and send them to the host at
+	  the end of each VM entry through the GuestProfile host function.
+	  hluk shows them with `--profile=guest`.
+
+	  Off until the host turns it on, with `hyperlight.profile=1` on
+	  the command line for a fresh guest and in its GetResumeState
+	  reply after a restore.  Off, a system call pays a load and a
+	  branch, a page fault or a thread switch two.
+
 endif

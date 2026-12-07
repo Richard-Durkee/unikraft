@@ -41,6 +41,7 @@
 
 #include <hyperlight/mem.h>
 #include <hyperlight/outb.h>
+#include <hyperlight/profile.h>
 
 static int cow_initialized;
 
@@ -401,6 +402,18 @@ static int hyperlight_cow_pf_handler(void *data)
 	error_code = uk_lcpu_arm64_except_err_ctx_get_esr(ctx);
 #endif
 
+#if CONFIG_HYPERLIGHT_PROFILE
+	if (unlikely(hyperlight_profile_on)) {
+		__u64 start = hyperlight_profile_now();
+
+		if (!cow_handle_fault(fault_addr, (__u64)error_code))
+			return UK_EVENT_NOT_HANDLED;
+		/* Its page was made writable before counting was on */
+		hyperlight_cow_stats.faults++;
+		hyperlight_cow_stats.ticks += hyperlight_profile_now() - start;
+		return UK_EVENT_HANDLED;
+	}
+#endif /* CONFIG_HYPERLIGHT_PROFILE */
 	if (cow_handle_fault(fault_addr, (__u64)error_code))
 		return UK_EVENT_HANDLED;
 

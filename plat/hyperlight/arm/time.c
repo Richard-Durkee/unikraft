@@ -99,6 +99,13 @@ __nsec ukplat_monotonic_clock(void)
 	return now;
 }
 
+__u64 hyperlight_time_ticks_to_ns(__u64 ticks)
+{
+	if (unlikely(!cnt_freq))
+		return 0;
+	return cnt_to_ns(ticks);
+}
+
 __nsec ukplat_wall_clock(void)
 {
 	return wall_clock_boot_ns + ukplat_monotonic_clock();

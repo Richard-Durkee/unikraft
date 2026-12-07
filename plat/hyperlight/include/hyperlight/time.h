@@ -7,6 +7,8 @@
 #ifndef __HYPERLIGHT_TIME_H__
 #define __HYPERLIGHT_TIME_H__
 
+#include <uk/arch/types.h>
+
 /**
  * Re-anchor the wall clock on the host's, after a snapshot restore: the
  * guest's monotonic clock (the TSC, which Hyperlight restores) carried
@@ -40,5 +42,12 @@ void hyperlight_time_restore(void);
  */
 void hyperlight_time_continue(int restored);
 #endif
+
+/*
+ * Ticks of the CPU's counter (CNTVCT_EL0 on arm64, the TSC on x86_64) in
+ * nanoseconds, at the frequency the clock runs on.  0 before the clock is
+ * set up.
+ */
+__u64 hyperlight_time_ticks_to_ns(__u64 ticks);
 
 #endif /* __HYPERLIGHT_TIME_H__ */

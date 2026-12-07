@@ -32,6 +32,7 @@
 
 #include <hyperlight/hcall.h>
 #include <hyperlight/step.h>
+#include <hyperlight/time.h>
 
 /* TSC state */
 static __u64 tsc_freq;	/* Hz */
@@ -134,6 +135,14 @@ __nsec ukplat_monotonic_clock(void)
 	rem  = tsc_delta % tsc_freq;
 	return secs * UKARCH_NSEC_PER_SEC
 	     + (rem * UKARCH_NSEC_PER_SEC) / tsc_freq;
+}
+
+__u64 hyperlight_time_ticks_to_ns(__u64 ticks)
+{
+	if (unlikely(!tsc_freq))
+		return 0;
+	return (ticks / tsc_freq) * UKARCH_NSEC_PER_SEC +
+	       ((ticks % tsc_freq) * UKARCH_NSEC_PER_SEC) / tsc_freq;
 }
 
 __nsec ukplat_wall_clock(void)

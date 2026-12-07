@@ -45,6 +45,7 @@
 #include <hyperlight/dispatch.h>
 #include <hyperlight/hcall.h>
 #include <hyperlight/postcard.h>
+#include <hyperlight/profile.h>
 #include <hyperlight/mem.h>
 #include <hyperlight/outb.h>
 #include <hyperlight/setup.h>
@@ -380,6 +381,8 @@ hyperlight_dispatch_inner(void)
 	 */
 	if (unlikely(!hyperlight_boot_stack_intact()))
 		hyperlight_boot_stack_crash();
+	/* What the entry counted, before its result: no host call follows */
+	hyperlight_profile_report();
 #if CONFIG_HYPERLIGHT_STEP
 	{
 		const __u8 *report;
@@ -459,6 +462,8 @@ hyperlight_dispatch_prefault(void)
 		(void *)uk_plat_native_except_get_except_stack_base(),
 		3 * CPU_EXCEPT_STACK_SIZE, 0, NULL);
 #endif
+	/* The guest counters' fault-time pages, if they are on */
+	hyperlight_profile_restored();
 }
 
 /* The SYSCALL MSRs and the dispatch entry are x86's; the arm64 entry is
