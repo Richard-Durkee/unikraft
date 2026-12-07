@@ -132,6 +132,22 @@ static void schedcoop_schedule(struct uk_sched *s)
 	}
 }
 
+int uk_schedcoop_has_runnable(struct uk_sched *s)
+{
+	struct schedcoop *c = uksched2schedcoop(s);
+	struct uk_thread *thread;
+	__snsec now;
+
+	if (!UK_TAILQ_EMPTY(&c->run_queue))
+		return 1;
+	/* A sleeper whose deadline passed runs at the next schedule. */
+	now = ukplat_monotonic_clock();
+	UK_TAILQ_FOREACH(thread, &c->sleep_queue, queue)
+		if (thread->wakeup_time && thread->wakeup_time <= now)
+			return 1;
+	return 0;
+}
+
 static void schedcoop_yield(struct uk_sched *s)
 {
 	uk_sched_stats_yield_count_incr(s);

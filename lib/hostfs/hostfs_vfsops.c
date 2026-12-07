@@ -30,18 +30,43 @@ struct hostfs_io hostfs_io;
 struct hostfs_buffer {
 	struct uk_list_head link;
 	struct uk_thread *owner;
+	size_t slots;		/* async calls a read window holds */
 	__u8 data[];
 };
 
 static UK_LIST_HEAD(hostfs_buffers);
+static size_t hostfs_window_slots;
+
+size_t hostfs_window_held(void)
+{
+	return hostfs_window_slots;
+}
+
+void hostfs_window_hold(__u8 *data, size_t n)
+{
+	__containerof(data, struct hostfs_buffer, data)->slots += n;
+	hostfs_window_slots += n;
+}
+
+void hostfs_window_drop(__u8 *data, size_t n)
+{
+	__containerof(data, struct hostfs_buffer, data)->slots -= n;
+	hostfs_window_slots -= n;
+}
 
 __u8 *hostfs_io_acquire(void)
 {
-	struct hostfs_buffer *buf = malloc(sizeof(*buf) + hostfs_io.result_max);
+	return hostfs_io_alloc(hostfs_io.result_max);
+}
+
+__u8 *hostfs_io_alloc(size_t size)
+{
+	struct hostfs_buffer *buf = malloc(sizeof(*buf) + size);
 
 	if (!buf)
 		return NULL;
 	buf->owner = uk_thread_current();
+	buf->slots = 0;
 	uk_list_add_tail(&buf->link, &hostfs_buffers);
 	return buf->data;
 }
@@ -53,6 +78,7 @@ void hostfs_io_release(__u8 **data)
 	if (!*data)
 		return;
 	buf = __containerof(*data, struct hostfs_buffer, data);
+	hostfs_window_slots -= buf->slots;
 	uk_list_del(&buf->link);
 	free(buf);
 	*data = NULL;
@@ -64,6 +90,7 @@ static void hostfs_thread_term(struct uk_thread *thread)
 
 	uk_list_for_each_entry_safe(buf, next, &hostfs_buffers, link) {
 		if (buf->owner == thread) {
+			hostfs_window_slots -= buf->slots;
 			uk_list_del(&buf->link);
 			free(buf);
 		}

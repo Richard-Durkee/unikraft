@@ -328,6 +328,33 @@ int hl_hcall_fs_int(const char *name, const struct hl_param *params,
 int hl_hcall_fs_vecbytes(const char *name, const struct hl_param *params,
 			 int nparams, void *out, __sz cap, __sz *len);
 
+/* Pipelined filesystem calls (overlapping host I/O with guest compute).
+ *
+ * hl_hcall_fs_submit() queues one batched call without parking the caller
+ * and returns 0 with *wait set, EAGAIN in a context that cannot park (use
+ * the immediate calls), or another errno (ENOBUFS once the guest has 1024
+ * async calls outstanding, less one completion batch the host may still
+ * count: hl_hcall_async_limit()).  The tag-stripped reply goes to out, at most
+ * cap bytes, which must stay valid until hl_hcall_fs_await() returns.  The
+ * caller must await or cancel every wait it submitted, in any order.
+ * hl_hcall_async_free() is how many more calls can be outstanding.
+ *
+ * hl_hcall_kick() sends the queued calls to the host now, with one
+ * AsyncHostCallBatch exit, when another guest thread can run; otherwise
+ * the next idle boundary carries them anyway.  A host that starts
+ * filesystem work at submission then runs it while the guest computes.
+ */
+struct hl_async_wait;
+unsigned int hl_hcall_async_limit(void);
+unsigned int hl_hcall_async_free(void);
+int hl_hcall_fs_submit(const char *name, const struct hl_param *params,
+		       int nparams, void *out, __sz cap,
+		       struct hl_async_wait **wait);
+int hl_hcall_fs_await(struct hl_async_wait *wait, __sz *len);
+/* Give up a submitted call instead of awaiting it; its reply is dropped. */
+void hl_hcall_fs_cancel(struct hl_async_wait *wait);
+void hl_hcall_kick(void);
+
 /* Socket operations use owned completion buffers before resuming the caller.
  * Non-parkable contexts and old hosts retain the immediate typed calls.
  */

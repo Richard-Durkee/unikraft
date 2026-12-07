@@ -33,6 +33,17 @@ extern struct hostfs_io hostfs_io;
 int hostfs_io_init(void);
 
 __u8 *hostfs_io_acquire(void);
+/* A buffer of any size with the same ownership: released by
+ * hostfs_io_release() or when its thread terminates.
+ */
+__u8 *hostfs_io_alloc(size_t size);
+
+/* Async calls held by read windows, guest-wide, and the share of them
+ * the buffer @data accounts for (released with it).
+ */
+size_t hostfs_window_held(void);
+void hostfs_window_hold(__u8 *data, size_t n);
+void hostfs_window_drop(__u8 *data, size_t n);
 void hostfs_io_release(__u8 **buf);
 
 /* Cleanup also runs on early error returns. The thread termination hook

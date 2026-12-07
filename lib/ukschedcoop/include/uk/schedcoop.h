@@ -49,6 +49,11 @@ struct uk_sched *uk_schedcoop_create(struct uk_alloc *a,
 				     struct uk_alloc *axusa,
 				     struct uk_alloc *tls_a);
 
+/* Whether a thread other than the current one can run now: runnable, or
+ * asleep past its deadline.
+ */
+int uk_schedcoop_has_runnable(struct uk_sched *s);
+
 #ifdef __cplusplus
 }
 #endif

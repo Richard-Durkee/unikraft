@@ -21,6 +21,9 @@
 #include <uk/print.h>
 #include <uk/sched.h>
 #include <uk/sched_impl.h>
+#if CONFIG_LIBUKSCHEDCOOP
+#include <uk/schedcoop.h>
+#endif
 #include <uk/thread.h>
 #if CONFIG_LIBDEVFS
 #include <vfscore/uio.h>
@@ -509,6 +512,11 @@ struct hl_async_wait {
 static struct hl_async_wait *hl_async_waiters;
 static unsigned int hl_async_waiter_count;
 #define HL_ASYNC_BATCH_COUNT 64
+/* The host allows 1024 outstanding calls, and counts the replies of the
+ * entry in progress (up to one completion batch) until the entry returns,
+ * though their guest waiters may be gone.  Keep the guest below that.
+ */
+#define HL_ASYNC_WAITER_MAX (1024 - HL_ASYNC_BATCH_COUNT)
 static struct hl_async_wait *hl_batch_waiters[HL_ASYNC_BATCH_COUNT];
 static __u8 *hl_batch_buf;
 static __u8 *hl_halt_report;
@@ -769,16 +777,16 @@ static int hl_async_await(struct hl_async_wait *wait, __u64 *len)
 /* EAGAIN means an oversized record needs the immediate path.
  * No guest pointers survive here except this thread's reply buffer.
  */
-static int hl_async_enqueue(const char *name, const struct hl_param *params,
-			    int nparams, __u8 *out, __u64 cap, __u64 *len,
-			    int strip_tag)
+static int hl_async_queue(const char *name, const struct hl_param *params,
+			  int nparams, __u8 *out, __u64 cap, int strip_tag,
+			  struct hl_async_wait **waitp)
 {
 	struct hl_async_wait *wait;
 	__u64 bytes, control;
 	__u8 *record;
 
 	hl_hcall_prepare(params, nparams, out, cap);
-	if (hl_async_waiter_count >= 1024)
+	if (hl_async_waiter_count >= HL_ASYNC_WAITER_MAX)
 		return ENOBUFS;
 	if (hl_batch_count == HL_ASYNC_BATCH_COUNT ||
 	    hl_batch_cap - hl_batch_len - hl_cancel_count * 8 < 8)
@@ -820,7 +828,19 @@ static int hl_async_enqueue(const char *name, const struct hl_param *params,
 	hl_async_waiter_count++;
 	hl_batch_waiters[hl_batch_count++] = wait;
 	hl_batch_len += bytes + 8;
-	return hl_async_await(wait, len);
+	*waitp = wait;
+	return 0;
+}
+
+static int hl_async_enqueue(const char *name, const struct hl_param *params,
+			    int nparams, __u8 *out, __u64 cap, __u64 *len,
+			    int strip_tag)
+{
+	struct hl_async_wait *wait;
+	int error = hl_async_queue(name, params, nparams, out, cap, strip_tag,
+				   &wait);
+
+	return error ? error : hl_async_await(wait, len);
 }
 
 static int hl_async_wait_for(__u64 id, __u8 *out, __u64 cap, __u64 *len)
@@ -1206,6 +1226,88 @@ int hl_hcall_fs_vecbytes(const char *name, const struct hl_param *params,
 			 int nparams, void *out, __sz cap, __sz *len)
 {
 	return hl_io_vecbytes(name, params, nparams, out, cap, len, 0);
+}
+
+/* Pipelined filesystem calls: queue without parking, kick, then await.
+ * See hcall.h.
+ */
+unsigned int hl_hcall_async_limit(void)
+{
+	return HL_ASYNC_WAITER_MAX;
+}
+
+unsigned int hl_hcall_async_free(void)
+{
+	return hl_async_waiter_count < HL_ASYNC_WAITER_MAX ?
+	       HL_ASYNC_WAITER_MAX - hl_async_waiter_count : 0;
+}
+
+int hl_hcall_fs_submit(const char *name, const struct hl_param *params,
+		       int nparams, void *out, __sz cap,
+		       struct hl_async_wait **wait)
+{
+#if CONFIG_LIBDEVFS
+	int error;
+
+	if (!hl_pump_active || uk_thread_current() == hl_yield_thread ||
+	    uk_thread_current() == hl_pump_idle || uk_lcpu_irqs_disabled())
+		return EAGAIN;
+	error = hl_async_queue(name, params, nparams, out, cap, 1, wait);
+	return error;
+#else
+	(void)name; (void)params; (void)nparams;
+	(void)out; (void)cap; (void)wait;
+	return EAGAIN;
+#endif
+}
+
+int hl_hcall_fs_await(struct hl_async_wait *wait, __sz *len)
+{
+#if CONFIG_LIBDEVFS
+	__u64 completed = 0;
+	int error = hl_async_await(wait, &completed);
+
+	*len = completed;
+	return error;
+#else
+	(void)wait; (void)len;
+	return ENOSYS;
+#endif
+}
+
+void hl_hcall_fs_cancel(struct hl_async_wait *wait)
+{
+#if CONFIG_LIBDEVFS
+	/* Unsubmitted: just unqueue (id 0 cancels nothing).  Submitted: the
+	 * host drops it with the next submission and never delivers it.
+	 */
+	if (!wait->done)
+		hl_async_cancel(wait->id);
+	hl_async_remove(wait);
+#else
+	(void)wait;
+#endif
+}
+
+void hl_hcall_kick(void)
+{
+#if CONFIG_LIBDEVFS
+	struct uk_sched *s = uk_sched_current();
+
+	if (!hl_batch_count && !hl_cancel_count)
+		return;
+	/* With no other thread to run, the scheduler goes idle at once and
+	 * the halt report carries the queue for free: no extra exit.  Under
+	 * another scheduler, always send.
+	 */
+#if CONFIG_LIBUKSCHEDCOOP
+	if (s && !uk_schedcoop_has_runnable(s))
+		return;
+#else
+	(void)s;
+#endif
+	hl_async_flush();
+#endif
 }
 
 int hl_hcall_net_int(const char *name, const struct hl_param *params,

@@ -25,6 +25,7 @@
 #include <vfscore/file.h>
 
 #include <hyperlight/hcall.h>
+#include <uk/libparam.h>
 
 #include "hostfs.h"
 
@@ -247,6 +248,149 @@ hostfs_create(struct vnode *dvp, const char *name, mode_t mode __unused)
 
 /* ── read ─────────────────────────────────────────────────────────── */
 
+/*
+ * hostfs.overlap=1: a read submits a window of chunks at once and kicks
+ * the host if another thread can run.  The host starts them at submission,
+ * so they progress while that thread computes; the completions arrive at
+ * the next idle boundary.  Without it each chunk waits for the previous
+ * one, and none leaves the guest until every thread blocks.
+ */
+static int hostfs_overlap;
+UK_LIBPARAM_PARAM_ALIAS(overlap, &hostfs_overlap, int,
+			"Pipeline reads and start them on the host at once");
+
+/* Chunks in flight per window: 4 MiB of 64 KiB chunks, one batch.  Each
+ * chunk lands in its own buffer, so a window costs that much heap.
+ */
+#define HOSTFS_PIPELINE_MAX 64
+
+struct hostfs_piece {
+	struct hl_async_wait *wait;
+	size_t want;
+	__u8 *reply;		/* status, then data */
+};
+
+static void hostfs_uio_copy(struct uio *uio, const __u8 *src, size_t n)
+{
+	while (n > 0 && uio->uio_iovcnt > 0) {
+		struct iovec *iov = uio->uio_iov;
+		size_t k = n < iov->iov_len ? n : iov->iov_len;
+
+		memcpy(iov->iov_base, src, k);
+		src += k;
+		iov->iov_base = (char *)iov->iov_base + k;
+		iov->iov_len -= k;
+		uio->uio_resid -= k;
+		uio->uio_offset += k;
+		n -= k;
+		if (iov->iov_len == 0) {
+			uio->uio_iov++;
+			uio->uio_iovcnt--;
+		}
+	}
+}
+
+/* One window of a pipelined read.  0 with *stop set when the read should
+ * return what it has (end of file, or a short chunk: like the chunk loop,
+ * a short chunk ends this read() and the next one continues from there),
+ * EAGAIN when nothing could be queued (the caller reads chunk by chunk
+ * instead), or an errno.  Every queued chunk is awaited or cancelled.
+ * Replies land in owned buffers and are copied out in order, so nothing
+ * past the bytes returned reaches the caller's buffer.
+ */
+static int hostfs_read_window(struct hostfs_node *np, struct uio *uio,
+			      int *stop)
+{
+	size_t chunk = hostfs_io.chunk, len, max, room, want, budget;
+	ssize_t resid = uio->uio_resid;
+	off_t off = uio->uio_offset;
+	struct hostfs_piece *pc;
+	int n = 0, i, rc, err = 0;
+	__u8 *block;
+
+	/* Read windows together hold at most half the guest's async calls,
+	 * and a window at most half of what is free: console output,
+	 * sockets, opens and other readers keep their headroom.
+	 */
+	max = hl_hcall_async_free() / 2;
+	budget = hl_hcall_async_limit() / 2;
+	budget = hostfs_window_held() < budget ? budget - hostfs_window_held() : 0;
+	if (max > budget)
+		max = budget;
+	if (max > HOSTFS_PIPELINE_MAX)
+		max = HOSTFS_PIPELINE_MAX;
+	if (max > ((size_t)resid + chunk - 1) / chunk)
+		max = ((size_t)resid + chunk - 1) / chunk;
+	if (max < 2)
+		return EAGAIN;
+
+	block = hostfs_io_alloc(max * (sizeof(*pc) + HOSTFS_STATUS_LEN + chunk));
+	if (!block)
+		return EAGAIN;
+	pc = (struct hostfs_piece *)block;
+	room = HOSTFS_STATUS_LEN + chunk;
+	while (resid > 0 && (size_t)n < max) {
+		struct hl_param p[4];
+
+		want = (size_t)resid < chunk ? (size_t)resid : chunk;
+		p[0].type = HL_PV_HLINT;
+		p[0].i32_val = np->hf_mount_idx;
+		p[1].type = HL_PV_HLSTRING;
+		p[1].str.ptr = np->hf_path;
+		p[1].str.len = strlen(np->hf_path);
+		p[2].type = HL_PV_HLULONG;
+		p[2].u64_val = off;
+		p[3].type = HL_PV_HLULONG;
+		p[3].u64_val = want;
+		pc[n].reply = block + max * sizeof(*pc) + n * room;
+		rc = hl_hcall_fs_submit("fs_read_bytes", p, 4, pc[n].reply,
+					HOSTFS_STATUS_LEN + want, &pc[n].wait);
+		if (rc) {
+			if (!n) {
+				hostfs_io_release(&block);
+				return EAGAIN;
+			}
+			break;
+		}
+		hostfs_window_hold(block, 1);
+		pc[n++].want = want;
+		off += want;
+		resid -= want;
+	}
+	hl_hcall_kick();
+
+	for (i = 0; i < n; i++) {
+		/* Past the end of what this read returns: drop the rest. */
+		if (*stop || err) {
+			hl_hcall_fs_cancel(pc[i].wait);
+			hostfs_window_drop(block, 1);
+			continue;
+		}
+		rc = hl_hcall_fs_await(pc[i].wait, &len);
+		hostfs_window_drop(block, 1);
+		if (rc) {
+			err = rc;
+		} else if (len < HOSTFS_STATUS_LEN) {
+			err = EIO;
+		} else {
+			__u8 *b = pc[i].reply;
+			__s32 status = (__s32)(b[0] | (b[1] << 8) |
+					      (b[2] << 16) | (b[3] << 24));
+
+			if (status < 0) {
+				err = -status;
+			} else {
+				len -= HOSTFS_STATUS_LEN;
+				hostfs_uio_copy(uio, b + HOSTFS_STATUS_LEN, len);
+				if (len < pc[i].want)
+					*stop = 1;
+			}
+		}
+	}
+	hostfs_io_release(&block);
+	return err;
+}
+
 static int
 hostfs_read(struct vnode *vp __unused, struct vfscore_file *fp __unused,
 	    struct uio *uio, int ioflag __unused)
@@ -255,6 +399,18 @@ hostfs_read(struct vnode *vp __unused, struct vfscore_file *fp __unused,
 
 	if (hostfs_stale(np))
 		return ESTALE;
+
+	if (hostfs_overlap) {
+		int stop = 0, rc = 0;
+
+		while (uio->uio_resid > 0 && !stop) {
+			rc = hostfs_read_window(np, uio, &stop);
+			if (rc)
+				break;
+		}
+		if (rc != EAGAIN)
+			return rc;
+	}
 
 	HOSTFS_IO_BUFFER(buf);
 	while (uio->uio_resid > 0) {

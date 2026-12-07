@@ -1,4 +1,6 @@
 $(eval $(call addlib_s,libhostfs,$(CONFIG_LIBHOSTFS)))
+# Parameters as hostfs.* (hostfs.overlap=1)
+$(eval $(call addlib_paramprefix,libhostfs,hostfs))
 
 LIBHOSTFS_CINCLUDES-y += -I$(CONFIG_UK_BASE)/plat/hyperlight/include
 
