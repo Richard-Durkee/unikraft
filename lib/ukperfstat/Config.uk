@@ -1,0 +1,26 @@
+menuconfig LIBUKPERFSTAT
+	bool "ukperfstat: Counters for page faults and system calls"
+	default n
+	depends on LIBUKSCHED
+	select LIBNOLIBC if !HAVE_LIBC
+	help
+		Counts page faults (copy-on-write, anonymous demand
+		faults, the pages they map and the time spent zeroing them)
+		and system calls (per number, with the time spent in them),
+		timed with the CPU's counter. The totals are printed when
+		the kernel shuts down. For measurements only: it adds two
+		counter reads to every fault and system call.
+
+if LIBUKPERFSTAT
+
+config LIBUKPERFSTAT_DUMP_ON_STDOUT
+	bool "Print the counters after every write to standard output"
+	default n
+	depends on LIBSYSCALL_SHIM
+	help
+		After each write(2) to file descriptor 1, print one line
+		with what the counters gained since the previous line. A
+		program that prints one line per iteration of a benchmark
+		then gets a line of counters per iteration.
+
+endif

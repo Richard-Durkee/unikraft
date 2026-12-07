@@ -28,6 +28,7 @@
  * function, wall time falls back to monotonic.
  */
 
+#include <uk/perfstat.h>
 #include <uk/arch/util.h>
 #include <uk/assert.h>
 #include <uk/arch/time.h>
@@ -111,6 +112,9 @@ void hyperlight_time_restore(void)
 	cnt_start_kept = cnt_start;
 	cnt_reanchored = 1;
 	cnt_start = cnt_read() - ns_to_cnt(mono_last);
+#if CONFIG_LIBUKPERFSTAT
+	uk_perfstat_rebase((__s64)(cnt_start - cnt_start_kept));
+#endif /* CONFIG_LIBUKPERFSTAT */
 }
 
 void hyperlight_time_continue(int restored)
@@ -128,8 +132,12 @@ void hyperlight_time_continue(int restored)
 	/* Not behind the last reading, the re-anchored clock's included */
 	cnt = cnt_read();
 	if (cnt >= cnt_start_kept &&
-	    cnt - cnt_start_kept >= ns_to_cnt(mono_last))
+	    cnt - cnt_start_kept >= ns_to_cnt(mono_last)) {
+#if CONFIG_LIBUKPERFSTAT
+		uk_perfstat_rebase((__s64)(cnt_start_kept - cnt_start));
+#endif /* CONFIG_LIBUKPERFSTAT */
 		cnt_start = cnt_start_kept;
+	}
 }
 
 void hyperlight_time_resync_to(__u64 now)

@@ -9,6 +9,7 @@
 #include <uk/process.h>
 #include <uk/syscall.h>
 #include <uk/thread.h>
+#include <uk/perfstat.h>
 
 static int syscall_nested_depth_reset(void *data)
 {
@@ -34,6 +35,10 @@ static int syscall_nested_depth_reset(void *data)
 	 * next syscall starts off with a sane value.
 	 */
 	uk_thread_uktls_var(event_data->thread, uk_syscall_nested_depth) = 0;
+#if CONFIG_LIBUKPERFSTAT
+	/* Nor does the system call's end in ukplat_syscall_handler() run */
+	event_data->thread->perfstat_in_syscall = 0;
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 	return UK_EVENT_HANDLED_CONT;
 }

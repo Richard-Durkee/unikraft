@@ -41,6 +41,7 @@
 
 #include <hyperlight/mem.h>
 #include <hyperlight/outb.h>
+#include <uk/perfstat.h>
 
 static int cow_initialized;
 
@@ -401,6 +402,18 @@ static int hyperlight_cow_pf_handler(void *data)
 	error_code = uk_lcpu_arm64_except_err_ctx_get_esr(ctx);
 #endif
 
+#if CONFIG_LIBUKPERFSTAT
+	{
+		__u64 t0 = uk_perfstat_now();
+
+		if (cow_handle_fault(fault_addr, (__u64)error_code)) {
+			uk_perfstat_inc(cow_count);
+			uk_perfstat_add(cow_ticks, uk_perfstat_now() - t0);
+			return UK_EVENT_HANDLED;
+		}
+		return UK_EVENT_NOT_HANDLED;
+	}
+#endif /* CONFIG_LIBUKPERFSTAT */
 	if (cow_handle_fault(fault_addr, (__u64)error_code))
 		return UK_EVENT_HANDLED;
 

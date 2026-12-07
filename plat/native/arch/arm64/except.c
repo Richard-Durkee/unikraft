@@ -21,6 +21,10 @@
 #if CONFIG_ARM64_FEAT_MTE
 #include <arm/arm64/mte.h>
 #endif /* CONFIG_ARM64_FEAT_MTE */
+#include <uk/perfstat.h>
+#if CONFIG_LIBUKPERFSTAT
+#include <uk/thread.h>
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 #if CONFIG_HAVE_SMP
 /* Only SMP uses the GIC here (secondary CPU bring-up and IPIs): a
@@ -225,6 +229,22 @@ void uk_plat_native_except_err_handler(struct uk_plat_native_regs *regs,
 		.regs = regs,
 	};
 
+#if CONFIG_LIBUKPERFSTAT
+	if (exception == UK_PLAT_NATIVE_ARM64_EXCEPT_ID_PAGE_FAULT) {
+		struct uk_thread *t = uk_thread_current();
+		__u64 t0 = uk_perfstat_now();
+		__u64 d;
+
+		rc = uk_raise_event_ptr(trap_event_table[exception], &ctx);
+		d = uk_perfstat_now() - t0;
+		uk_perfstat_inc(pf_count);
+		uk_perfstat_add(pf_ticks, d);
+		if (t && t->perfstat_in_syscall) {
+			uk_perfstat_inc(pf_sys_count);
+			uk_perfstat_add(pf_sys_ticks, d);
+		}
+	} else
+#endif /* CONFIG_LIBUKPERFSTAT */
 	rc = uk_raise_event_ptr(trap_event_table[exception], &ctx);
 	if (unlikely(rc < 0))
 		uk_pr_crit("event handler returned error: %d\n", rc);

@@ -51,6 +51,7 @@
 #include <hyperlight/step.h>
 #include <hyperlight/time.h>
 #include <hyperlight/transport.h>
+#include <uk/perfstat.h>
 
 /* Correlation ID of the guest function call in flight, 0 if none. */
 static __u32 g_call_cid;
@@ -459,6 +460,10 @@ hyperlight_dispatch_prefault(void)
 		(void *)uk_plat_native_except_get_except_stack_base(),
 		3 * CPU_EXCEPT_STACK_SIZE, 0, NULL);
 #endif
+#if CONFIG_LIBUKPERFSTAT
+	/* The fault handlers count into it */
+	uk_perfstat_touch();
+#endif /* CONFIG_LIBUKPERFSTAT */
 }
 
 /* The SYSCALL MSRs and the dispatch entry are x86's; the arm64 entry is

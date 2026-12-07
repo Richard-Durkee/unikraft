@@ -275,3 +275,13 @@ void _ukplat_init_console(void)
 			UK_CONSOLE_FLAG_STDOUT | UK_CONSOLE_FLAG_STDIN);
 	uk_console_register(&hyperlight_console);
 }
+
+#if CONFIG_LIBUKPERFSTAT
+#include <uk/perfstat.h>
+
+/* The counters go to the host's standard error, like a crash report */
+void uk_perfstat_write(const char *buf, __sz len)
+{
+	(void)hl_console_write(buf, len, 1, 0);
+}
+#endif /* CONFIG_LIBUKPERFSTAT */

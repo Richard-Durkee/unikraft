@@ -84,6 +84,10 @@ struct uk_thread {
 	__nsec exec_time;		/**< Time the thread was scheduled */
 	const char *name;		/**< Reference to thread name */
 	UK_TAILQ_ENTRY(struct uk_thread) thread_list;
+#if CONFIG_LIBUKPERFSTAT
+	__u64 perfstat_offcpu;		/**< Ticks spent switched out */
+	int perfstat_in_syscall;	/**< In a binary system call */
+#endif /* CONFIG_LIBUKPERFSTAT */
 };
 
 UK_TAILQ_HEAD(uk_thread_list, struct uk_thread);

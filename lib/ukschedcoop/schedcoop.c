@@ -36,6 +36,7 @@
 #include <uk/sched_impl.h>
 #include <uk/schedcoop.h>
 #include <uk/essentials.h>
+#include <uk/perfstat.h>
 #include "schedcoop.h"
 
 static void schedcoop_schedule(struct uk_sched *s)
@@ -126,9 +127,22 @@ static void schedcoop_schedule(struct uk_sched *s)
 	 * interrupted at the return instruction. And therefore at safe point.
 	 */
 	if (prev != next) {
+#if CONFIG_LIBUKPERFSTAT
+		__u64 t0 = uk_perfstat_now();
+
+		uk_perfstat_inc(sched_switches);
+		if (prev == &c->idle)
+			uk_perfstat_add(idle_ticks, t0 - c->perfstat_idle_since);
+		if (next == &c->idle)
+			c->perfstat_idle_since = t0;
+#endif /* CONFIG_LIBUKPERFSTAT */
 		if (next != &c->idle)
 			uk_sched_stats_next_count_incr(s);
 		uk_sched_thread_switch(next);
+#if CONFIG_LIBUKPERFSTAT
+		/* Back on @prev, which another switch resumed */
+		prev->perfstat_offcpu += uk_perfstat_now() - t0;
+#endif /* CONFIG_LIBUKPERFSTAT */
 	}
 }
 

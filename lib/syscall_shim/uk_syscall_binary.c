@@ -42,6 +42,7 @@
 #include <uk/essentials.h>
 #include <uk/prio.h>
 #include <uk/thread.h>
+#include <uk/perfstat.h>
 #if CONFIG_LIBSYSCALL_SHIM_STRACE
 #include <uk/print.h>
 #endif /* CONFIG_LIBSYSCALL_SHIM_STRACE */
@@ -74,6 +75,11 @@ void ukplat_syscall_handler(struct uk_syscall_ctx *usc)
 #if CONFIG_LIBSYSCALL_SHIM_HANDLER_ULTLS
 	struct uk_thread *t;
 #endif /* CONFIG_LIBSYSCALL_SHIM_HANDLER_ULTLS */
+#if CONFIG_LIBUKPERFSTAT
+	struct uk_thread *pt;
+	__u64 p_offcpu, p_offcpu1, p_t0, p_t1;
+	long p_nr, p_arg0;
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 	UK_ASSERT(usc);
 
@@ -103,14 +109,38 @@ void ukplat_syscall_handler(struct uk_syscall_ctx *usc)
 				  UK_SYSCALL_ENTER_CTX_BINARY_SYSCALL);
 	uk_syscall_entertab_run(&enter_ctx);
 
+#if CONFIG_LIBUKPERFSTAT
+	/* After the system context load: x86 reads the thread through GS */
+	pt = uk_thread_current();
+	p_offcpu = pt->perfstat_offcpu;
+	p_t0 = uk_perfstat_now();
+	p_nr = _UK_EXECENV_REGS_GET(execenv, __syscall_rsyscall);
+	p_arg0 = _UK_EXECENV_REGS_GET(execenv, __syscall_rarg0);
+	pt->perfstat_in_syscall = 1;
+#endif /* CONFIG_LIBUKPERFSTAT */
 	_UK_EXECENV_REGS_SET(execenv, __syscall_rret0,
 			     uk_syscall6_do_e(execenv));
+#if CONFIG_LIBUKPERFSTAT
+	/* Before the exit table, which runs signal handlers */
+	p_t1 = uk_perfstat_now();
+	p_offcpu1 = pt->perfstat_offcpu;
+	pt->perfstat_in_syscall = 0;
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 	uk_syscall_exit_ctx_init(&exit_ctx,
 				 execenv, uk_syscall_nested_depth,
 				 UK_SYSCALL_EXIT_CTX_BINARY_SYSCALL);
 	uk_syscall_exittab_run(&exit_ctx);
 	uk_syscall_nested_depth--;
+
+#if CONFIG_LIBUKPERFSTAT
+	uk_perfstat_syscall(p_nr, p_t1 - p_t0,
+			    p_offcpu1 - p_offcpu);
+#if CONFIG_LIBUKPERFSTAT_DUMP_ON_STDOUT
+	if (p_nr == SYS_write && p_arg0 == 1)
+		uk_perfstat_print_delta();
+#endif /* CONFIG_LIBUKPERFSTAT_DUMP_ON_STDOUT */
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 #if CONFIG_LIBSYSCALL_SHIM_HANDLER_ULTLS
 	t->tlsp = uk_lcpu_sysctx_get(execenv->sysctx, TLSP);

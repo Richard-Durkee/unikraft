@@ -1,0 +1,6 @@
+$(eval $(call addlib_s,libukperfstat,$(CONFIG_LIBUKPERFSTAT)))
+
+CINCLUDES-y   += -I$(LIBUKPERFSTAT_BASE)/include
+CXXINCLUDES-y += -I$(LIBUKPERFSTAT_BASE)/include
+
+LIBUKPERFSTAT_SRCS-y += $(LIBUKPERFSTAT_BASE)/perfstat.c

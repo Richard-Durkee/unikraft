@@ -16,6 +16,7 @@
 #include <uk/falloc.h>
 #endif /* CONFIG_LIBUKPAGING */
 #include <uk/isr/string.h>
+#include <uk/perfstat.h>
 
 #ifdef CONFIG_LIBUKVMEM_ANON_BASE
 static __vaddr_t vma_op_anon_get_base(struct uk_vas *vas __unused,
@@ -33,6 +34,9 @@ static int vma_op_anon_fault(struct uk_vma *vma, struct uk_vm_fault *fault)
 	__paddr_t paddr = UK_PAGING_PADDR_ANY;
 	__vaddr_t vaddr;
 	int rc;
+#if CONFIG_LIBUKPERFSTAT
+	__u64 t0 = uk_perfstat_now(), t1, t2 = 0, t3 = 0;
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 	UK_ASSERT(UK_PAGING_PAGE_ALIGNED(fault->len));
 	UK_ASSERT(fault->len == UK_PAGING_PAGE_Lx_SIZE(fault->level));
@@ -41,6 +45,9 @@ static int vma_op_anon_fault(struct uk_vma *vma, struct uk_vm_fault *fault)
 	rc = pt->fa->falloc(pt->fa, &paddr, pages, FALLOC_FLAG_ALIGNED);
 	if (unlikely(rc))
 		return rc;
+#if CONFIG_LIBUKPERFSTAT
+	t1 = uk_perfstat_now();
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 	if (!(vma->flags & UK_VMA_FLAG_UNINITIALIZED)) {
 		vaddr = uk_paging_page_kmap(pt, paddr, pages, 0);
@@ -49,11 +56,24 @@ static int vma_op_anon_fault(struct uk_vma *vma, struct uk_vm_fault *fault)
 			return -ENOMEM;
 		}
 
+#if CONFIG_LIBUKPERFSTAT
+		t2 = uk_perfstat_now();
+#endif /* CONFIG_LIBUKPERFSTAT */
 		memset_isr((void *)vaddr, 0, fault->len);
+#if CONFIG_LIBUKPERFSTAT
+		t3 = uk_perfstat_now();
+#endif /* CONFIG_LIBUKPERFSTAT */
 		uk_paging_page_kunmap(pt, vaddr, pages, 0);
 	}
 
 	fault->paddr = paddr;
+#if CONFIG_LIBUKPERFSTAT
+	uk_perfstat_inc(anon_count);
+	uk_perfstat_add(anon_pages, pages);
+	uk_perfstat_add(anon_alloc_ticks, t1 - t0);
+	uk_perfstat_add(anon_zero_ticks, t3 - t2);
+	uk_perfstat_add(anon_ticks, uk_perfstat_now() - t0);
+#endif /* CONFIG_LIBUKPERFSTAT */
 	return 0;
 }
 

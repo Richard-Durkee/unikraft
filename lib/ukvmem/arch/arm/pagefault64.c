@@ -12,6 +12,7 @@
 #include <uk/event.h>
 #include <uk/lcpu.h>
 #include <uk/print.h>
+#include <uk/perfstat.h>
 
 #include <string.h>
 
@@ -27,6 +28,9 @@ static int vmem_arch_pagefault(void *data)
 	__vaddr_t vaddr;
 	__u64 esr;
 	int rc;
+#if CONFIG_LIBUKPERFSTAT
+	__u64 t0 = uk_perfstat_now();
+#endif /* CONFIG_LIBUKPERFSTAT */
 
 	ctx = (struct uk_lcpu_except_err_ctx *)data;
 	UK_ASSERT(ctx);
@@ -61,6 +65,10 @@ static int vmem_arch_pagefault(void *data)
 	rc = vmem_pagefault(vaddr, faulttype,
 			    (struct uk_lcpu_regs *)
 			    uk_lcpu_except_err_ctx_get_regs(ctx));
+#if CONFIG_LIBUKPERFSTAT
+	uk_perfstat_inc(vmem_count);
+	uk_perfstat_add(vmem_ticks, uk_perfstat_now() - t0);
+#endif /* CONFIG_LIBUKPERFSTAT */
 	if (rc < 0) {
 		vas = uk_vas_get_active();
 		if (unlikely(vas && !(vas->flags & UK_VAS_FLAG_NO_PAGING)))
