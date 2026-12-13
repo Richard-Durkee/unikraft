@@ -40,6 +40,7 @@
 #include <linux/futex.h>
 #include <uk/syscall.h>
 #include <uk/sched.h>
+#include <uk/plat/time.h>
 
 #if defined(__X86_32__) || defined(__x86_64__)
 #define NR_FUTEX	202
@@ -202,6 +203,125 @@ UK_TESTCASE(posix_futex_testsuite, test_wait_timeout)
 
 	UK_TEST_EXPECT_SNUM_EQ(ret, -1);
 	UK_TEST_EXPECT_SNUM_EQ(errno, ETIMEDOUT);
+}
+
+/*
+ * Wait on @futex_val with FUTEX_WAIT_BITSET until @offset nanoseconds past
+ * now, on the realtime clock if @realtime is set, else on the monotonic one.
+ * The absolute deadline is returned in @deadline.
+ */
+static int wait_bitset_until(uint32_t *futex_val, int realtime,
+			     __snsec offset, __nsec *deadline)
+{
+	struct timespec tm;
+	__nsec now = realtime ? ukplat_wall_clock() : ukplat_monotonic_clock();
+
+	*deadline = now + offset;
+	tm.tv_sec = ukarch_time_nsec_to_sec(*deadline);
+	tm.tv_nsec = ukarch_time_subsec(*deadline);
+
+	return futex(futex_val,
+		     FUTEX_WAIT_BITSET | (realtime ? FUTEX_CLOCK_REALTIME : 0),
+		     *futex_val, &tm, NULL, UINT32_MAX);
+}
+
+/*
+ * Wake the futex at args->futex_val after 200 ms, so that a wait whose
+ * deadline is never reached ends, and the test fails instead of hanging.
+ */
+static __noreturn void late_waker_func(void *arg)
+{
+	struct test_args *args = (struct test_args *)arg;
+
+	uk_sched_thread_sleep(ukarch_time_msec_to_nsec(200));
+	futex(args->futex_val, FUTEX_WAKE, 1, NULL, NULL, 0);
+	uk_sched_thread_exit();
+}
+
+UK_TESTCASE(posix_futex_testsuite, test_wait_bitset_monotonic_timeout)
+{
+	uint32_t futex_val = 10;
+	__nsec deadline;
+	int ret;
+
+	ret = wait_bitset_until(&futex_val, 0, ukarch_time_msec_to_nsec(10),
+				&deadline);
+
+	UK_TEST_EXPECT_SNUM_EQ(ret, -1);
+	UK_TEST_EXPECT_SNUM_EQ(errno, ETIMEDOUT);
+	UK_TEST_EXPECT(ukplat_monotonic_clock() >= deadline);
+}
+
+/*
+ * The deadline is on the realtime clock, which counts from the Epoch: taken
+ * for a monotonic time it lies decades ahead, and only the late waker ends
+ * the wait.
+ */
+UK_TESTCASE(posix_futex_testsuite, test_wait_bitset_realtime_timeout)
+{
+	uint32_t futex_val = 10;
+	struct test_args args = {.futex_val = &futex_val};
+	struct uk_thread *waker;
+	__nsec deadline;
+	int ret;
+
+	waker = uk_sched_thread_create(uk_sched_current(), late_waker_func,
+				       &args, "Late waker");
+	UK_TEST_EXPECT_NOT_NULL(waker);
+
+	ret = wait_bitset_until(&futex_val, 1, ukarch_time_msec_to_nsec(10),
+				&deadline);
+
+	UK_TEST_EXPECT_SNUM_EQ(ret, -1);
+	UK_TEST_EXPECT_SNUM_EQ(errno, ETIMEDOUT);
+	UK_TEST_EXPECT(ukplat_wall_clock() >= deadline);
+
+	if (waker)
+		wait_thread(waker);
+}
+
+UK_TESTCASE(posix_futex_testsuite, test_wait_bitset_realtime_passed)
+{
+	uint32_t futex_val = 10;
+	struct test_args args = {.futex_val = &futex_val};
+	struct uk_thread *waker;
+	__nsec deadline;
+	int ret;
+
+	waker = uk_sched_thread_create(uk_sched_current(), late_waker_func,
+				       &args, "Late waker");
+	UK_TEST_EXPECT_NOT_NULL(waker);
+
+	ret = wait_bitset_until(&futex_val, 1, -ukarch_time_sec_to_nsec(1),
+				&deadline);
+
+	UK_TEST_EXPECT_SNUM_EQ(ret, -1);
+	UK_TEST_EXPECT_SNUM_EQ(errno, ETIMEDOUT);
+
+	if (waker)
+		wait_thread(waker);
+}
+
+UK_TESTCASE(posix_futex_testsuite, test_wait_bitset_invalid_timeout)
+{
+	uint32_t futex_val = 10;
+	struct test_args args = {.futex_val = &futex_val};
+	struct timespec tm = {.tv_sec = -1, .tv_nsec = 0};
+	struct uk_thread *waker;
+	int ret;
+
+	waker = uk_sched_thread_create(uk_sched_current(), late_waker_func,
+				       &args, "Late waker");
+	UK_TEST_EXPECT_NOT_NULL(waker);
+
+	ret = futex(&futex_val, FUTEX_WAIT_BITSET | FUTEX_CLOCK_REALTIME,
+		    futex_val, &tm, NULL, UINT32_MAX);
+
+	UK_TEST_EXPECT_SNUM_EQ(ret, -1);
+	UK_TEST_EXPECT_SNUM_EQ(errno, EINVAL);
+
+	if (waker)
+		wait_thread(waker);
 }
 
 UK_TESTCASE(posix_futex_testsuite, test_wake_no_waiters)
