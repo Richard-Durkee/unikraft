@@ -126,7 +126,11 @@ static int pprocess_brk_free(void *arg)
 	event_data = (struct posix_process_ppexit_event_data *)arg;
 	pprocess = pid2pprocess(event_data->pid);
 
-	UK_ASSERT(pprocess->brk_ctx.base);
+	/* A process cloned without CLONE_VFORK has none, and so may one whose
+	 * making failed after the clone event.
+	 */
+	if (!pprocess->brk_ctx.base)
+		return 0;
 
 	/**
 	 * The process is exiting and if there is any thread currently holding
@@ -277,6 +281,13 @@ UK_LLSYSCALL_R_DEFINE(void *, brk, void *, addr)
 	pprocess = uk_pprocess_current();
 	UK_ASSERT(pprocess);
 
+	/* A process cloned without CLONE_VFORK shares its parent's memory
+	 * but has no break of its own: the break cannot move, and malloc()
+	 * falls back to mmap().
+	 */
+	if (unlikely(!pprocess->brk_ctx.base))
+		return __NULL;
+
 	uk_mutex_lock(&pprocess->brk_ctx.mtx);
 
 	base = (__uptr)pprocess->brk_ctx.base;
@@ -342,6 +353,11 @@ void *sbrk(intptr_t inc)
 
 	pprocess = uk_pprocess_current();
 	UK_ASSERT(pprocess);
+
+	if (unlikely(!pprocess->brk_ctx.base)) {
+		errno = ENOMEM;
+		return (void *)-1;
+	}
 
 	uk_mutex_lock(&pprocess->brk_ctx.mtx);
 
