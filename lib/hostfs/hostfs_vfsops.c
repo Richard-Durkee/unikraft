@@ -5,7 +5,7 @@
  * hostfs — VFS operations for host filesystem pass-through.
  *
  * Mounts are backed by Hyperlight host functions (fs_stat, fs_read_bytes,
- * fs_write_bytes, fs_mkdir, fs_unlink, fs_truncate, fs_list).  Each VFS
+ * fs_write_bytes, fs_mkdir, fs_unlink, fs_truncate, fs_list_page).  Each VFS
  * operation makes a synchronous host call via hl_hcall_*.
  */
 

@@ -453,16 +453,68 @@ hostfs_write(struct vnode *vp, struct uio *uio, int ioflag)
 
 /* ── readdir ──────────────────────────────────────────────────────── */
 
-static int
-hostfs_readdir(struct vnode *vp, struct vfscore_file *fp,
-	       struct dirent64 *dir)
-{
-	struct hostfs_node *np = vp->v_data;
-	struct hl_param p[2];
-	__sz len;
+/*
+ * A directory is listed a page at a time. fs_list_page answers with the
+ * entries whose names sort after a given name, in byte order, as many as
+ * fit in one reply, and says whether more follow. An open directory keeps
+ * the page it fetched last (fp->f_data), so a listing of N entries costs
+ * about N / page host calls, not one call per entry.
+ *
+ * The next page starts after the last name of this one. The host keeps
+ * nothing between calls, so a listing survives a snapshot restore, and an
+ * entry that stays in the directory while it is read straight through comes
+ * once, whatever is added or removed meanwhile.
+ *
+ * fp->f_offset counts the entries read since the start of the listing, as
+ * before. It is what telldir() returns and seekdir() or lseek() set, and
+ * each entry's d_off is the offset after it. An offset in the page kept is
+ * served from it, and one past it is reached page by page from there. Offset
+ * 0 (an open, a rewinddir()) reads the directory afresh, and an offset before
+ * the page is counted out from the start again.
+ *
+ * The reply: status (i32), count (u32), flags (u32, bit 0: more entries
+ * follow), then count entries of is_dir (u8), name length (u16) and the
+ * name, as fs_list's.
+ */
+#define HOSTFS_LIST_HDR 12
+#define HOSTFS_LIST_MORE 0x1
 
-	if (hostfs_stale(np))
-		return ESTALE;
+struct hostfs_dir {
+	off_t base;		/* the offset of the page's first entry */
+	__u32 count;		/* entries in the page */
+	int more;		/* the host has names after the last one */
+	__u32 next;		/* the entry that starts at next_pos */
+	__sz next_pos;
+	__sz len;		/* bytes in entries */
+	char last[256];		/* the last name: the next page follows it */
+	__u8 entries[];
+};
+
+/* Whether the name of @len bytes at @name sorts after @prev's @prev_len, by
+ * bytes as the host sorts them.
+ */
+static int name_after(const char *name, __sz len, const char *prev,
+		      __sz prev_len)
+{
+	int c = memcmp(name, prev, len < prev_len ? len : prev_len);
+
+	return c > 0 || (c == 0 && len > prev_len);
+}
+
+/*
+ * Fetch the page after @after ("" for the first) into a new hostfs_dir,
+ * its first entry at offset @base. 0 or an errno.
+ */
+static int hostfs_dir_fetch(const struct hostfs_node *np, const char *after,
+			    off_t base, struct hostfs_dir **out)
+{
+	struct hostfs_dir *d;
+	struct hl_param p[4];
+	const char *last = after;
+	__u16 last_len = (__u16)strlen(after);
+	__u32 count, flags, i;
+	__sz len, pos;
+
 	HOSTFS_IO_BUFFER(buf);
 
 	p[0].type = HL_PV_HLINT;
@@ -470,68 +522,145 @@ hostfs_readdir(struct vnode *vp, struct vfscore_file *fp,
 	p[1].type = HL_PV_HLSTRING;
 	p[1].str.ptr = np->hf_path;
 	p[1].str.len = strlen(np->hf_path);
+	p[2].type = HL_PV_HLSTRING;
+	p[2].str.ptr = after;
+	p[2].str.len = last_len;
+	p[3].type = HL_PV_HLULONG;
+	p[3].u64_val = hostfs_io.result_max;
 
-	int rc = hostfs_call_vecbytes(np, "fs_list", p, 2, buf, hostfs_io.result_max,
-				    &len);
+	int rc = hostfs_call_vecbytes(np, "fs_list_page", p, 4, buf,
+				      hostfs_io.result_max, &len);
 	if (rc < 0)
 		return -rc;
-
-	if (len < 8)
+	if (len < 4)
 		return EIO;
 
-	__s32 status = (__s32)(buf[0] | (buf[1] << 8) |
-			       (buf[2] << 16) | (buf[3] << 24));
+	__s32 status = (__s32)le_get(buf, 4);
+
 	if (status < 0)
 		return -status;
+	if (len < HOSTFS_LIST_HDR)
+		return EIO;
+	count = (__u32)le_get(&buf[4], 4);
+	flags = (__u32)le_get(&buf[8], 4);
 
-	uint32_t count = buf[4] | (buf[5] << 8) |
-			 (buf[6] << 16) | (buf[7] << 24);
+	/* Check the whole page now, so serving it needs no checks. */
+	pos = HOSTFS_LIST_HDR;
+	for (i = 0; i < count; i++) {
+		__u16 name_len;
 
-	/*
-	 * fp->f_offset tracks which entry we're on (0-based index).
-	 * We need to skip entries until we reach fp->f_offset, then
-	 * return one entry and increment fp->f_offset.
+		if (len - pos < 3)
+			return EIO;
+		name_len = (__u16)le_get(&buf[pos + 1], 2);
+		pos += 3;
+		if (name_len == 0 || name_len >= sizeof(d->last) ||
+		    len - pos < name_len)
+			return EIO;
+		/* One component each, in order after the one asked for: the
+		 * next page starts after the last.
+		 */
+		if (memchr(&buf[pos], '/', name_len) ||
+		    memchr(&buf[pos], '\0', name_len) ||
+		    !name_after((const char *)&buf[pos], name_len, last,
+				last_len))
+			return EIO;
+		last = (const char *)&buf[pos];
+		last_len = name_len;
+		pos += name_len;
+	}
+	if (pos != len)
+		return EIO;
+	/* A host that says there is more must have moved on, or the
+	 * listing would never end.
 	 */
-	uint32_t target = (uint32_t)fp->f_offset;
+	if ((flags & HOSTFS_LIST_MORE) && count == 0)
+		return EIO;
 
-	if (target >= count)
+	d = malloc(sizeof(*d) + len - HOSTFS_LIST_HDR);
+	if (!d)
+		return ENOMEM;
+	d->base = base;
+	d->count = count;
+	d->more = !!(flags & HOSTFS_LIST_MORE);
+	d->next = 0;
+	d->next_pos = 0;
+	d->len = len - HOSTFS_LIST_HDR;
+	memcpy(d->entries, buf + HOSTFS_LIST_HDR, d->len);
+	memcpy(d->last, last, last_len);
+	d->last[last_len] = '\0';
+	*out = d;
+	return 0;
+}
+
+/* Replace fp's page with the one after @after, at @base. */
+static int hostfs_dir_refill(const struct hostfs_node *np,
+			     struct vfscore_file *fp, const char *after,
+			     off_t base)
+{
+	struct hostfs_dir *d;
+	int err = hostfs_dir_fetch(np, after, base, &d);
+
+	if (err)
+		return err;
+	free(fp->f_data);
+	fp->f_data = d;
+	return 0;
+}
+
+static int
+hostfs_readdir(struct vnode *vp, struct vfscore_file *fp,
+	       struct dirent64 *dir)
+{
+	struct hostfs_node *np = vp->v_data;
+	struct hostfs_dir *d = fp->f_data;
+	off_t off = fp->f_offset;
+	__u32 idx;
+	__sz pos;
+	int err;
+
+	if (hostfs_stale(np))
+		return ESTALE;
+	if (off < 0)
 		return ENOENT;
 
-	/* Walk the packed entries to find the target. */
-	size_t pos = 8;
-	uint32_t idx = 0;
-
-	while (idx < count && pos < len) {
-		if (pos + 3 > len)
-			break;
-
-		__u8 is_dir = buf[pos];
-		uint16_t name_len = buf[pos + 1] | (buf[pos + 2] << 8);
-
-		pos += 3;
-
-		if (pos + name_len > len)
-			break;
-
-		if (idx == target) {
-			size_t copy_len = name_len;
-
-			if (copy_len >= sizeof(dir->d_name))
-				copy_len = sizeof(dir->d_name) - 1;
-
-			memcpy(dir->d_name, buf + pos, copy_len);
-			dir->d_name[copy_len] = '\0';
-			dir->d_type = is_dir ? DT_DIR : DT_REG;
-			dir->d_fileno = target + 1;
-			fp->f_offset = target + 1;
-			return 0;
-		}
-
-		pos += name_len;
-		idx++;
+	if (!d || off == 0 || off < d->base) {
+		err = hostfs_dir_refill(np, fp, "", 0);
+		if (err)
+			return err;
+		d = fp->f_data;
+	}
+	while (off - d->base >= (off_t)d->count) {
+		if (!d->more)
+			return ENOENT;
+		/* d->last moves into the new page before d is freed */
+		err = hostfs_dir_refill(np, fp, d->last, d->base + d->count);
+		if (err)
+			return err;
+		d = fp->f_data;
 	}
 
-	return ENOENT;
+	/* Read on from the last entry served, or count from the first. */
+	idx = (__u32)(off - d->base);
+	if (idx < d->next) {
+		d->next = 0;
+		d->next_pos = 0;
+	}
+	pos = d->next_pos;
+	for (__u32 i = d->next; i < idx; i++)
+		pos += 3 + (__sz)le_get(&d->entries[pos + 1], 2);
+
+	__u8 is_dir = d->entries[pos];
+	__sz name_len = (__sz)le_get(&d->entries[pos + 1], 2);
+
+	memcpy(dir->d_name, &d->entries[pos + 3], name_len);
+	dir->d_name[name_len] = '\0';
+	dir->d_type = is_dir ? DT_DIR : DT_REG;
+	dir->d_fileno = off + 1;
+	dir->d_off = off + 1;
+	d->next = idx + 1;
+	d->next_pos = pos + 3 + name_len;
+	fp->f_offset = off + 1;
+	return 0;
 }
 
 /* ── getattr ──────────────────────────────────────────────────────── */
@@ -923,10 +1052,20 @@ hostfs_inactive(struct vnode *vp)
 	return 0;
 }
 
+/* ── close ────────────────────────────────────────────────────────── */
+
+/* A directory's last page (see hostfs_readdir()) goes with the file. */
+static int
+hostfs_close(struct vnode *vp __unused, struct vfscore_file *fp)
+{
+	free(fp->f_data);
+	fp->f_data = NULL;
+	return 0;
+}
+
 /* ── Stubs ────────────────────────────────────────────────────────── */
 
 #define hostfs_open      ((vnop_open_t)vfscore_vop_nullop)
-#define hostfs_close     ((vnop_close_t)vfscore_vop_nullop)
 #define hostfs_seek      ((vnop_seek_t)vfscore_vop_nullop)
 #define hostfs_ioctl     ((vnop_ioctl_t)vfscore_vop_einval)
 #define hostfs_fsync     ((vnop_fsync_t)vfscore_vop_nullop)
