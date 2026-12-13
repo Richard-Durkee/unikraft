@@ -294,6 +294,31 @@ static int futex_cmp_requeue(uint32_t *uaddr, uint32_t val, uint32_t val2,
 }
 
 /**
+ * Convert an absolute CLOCK_REALTIME deadline to CLOCK_MONOTONIC, the clock
+ * futex_wait() blocks on. A deadline that has already passed becomes the
+ * current monotonic time, so that the wait times out at once. The realtime
+ * clock is read first, so that the time between the two reads makes the
+ * wait end later, not earlier.
+ *
+ * @param deadline	The deadline in nanoseconds since the Epoch
+ *
+ * @return
+ *	The same deadline on the monotonic clock, at most __SNSEC_MAX
+ */
+static __nsec rt_deadline_to_mono(__nsec deadline)
+{
+	__nsec real = ukplat_wall_clock();
+	__nsec mono = ukplat_monotonic_clock();
+
+	if (deadline <= real)
+		return mono;
+	if (deadline - real > (__nsec)__SNSEC_MAX - mono)
+		return __SNSEC_MAX;
+
+	return mono + (deadline - real);
+}
+
+/**
  * According to man pages, there exists no libc wrapper for futex
  *
  * @param uaddr		Source futex user address
@@ -324,9 +349,10 @@ UK_LLSYSCALL_R_DEFINE(int, futex, uint32_t *, uaddr, int, futex_op,
 		return -ENOSYS;
 
 	/*
-	 * N.B. CLOCK_(MONOTONIC|REALTIME|...) are at the moment all the same in
-	 * Unikraft. Therefore, we can just use CLOCK_MONOTONIC for timeouts in
-	 * the following code.
+	 * Waits are scheduled on the monotonic clock. A relative timeout
+	 * (FUTEX_WAIT) is the same on any clock. An absolute one on
+	 * CLOCK_REALTIME (FUTEX_WAIT_BITSET with FUTEX_CLOCK_REALTIME) is
+	 * moved to the monotonic clock first.
 	 */
 	switch (cmd) {
 	case FUTEX_WAIT:
@@ -350,9 +376,16 @@ UK_LLSYSCALL_R_DEFINE(int, futex, uint32_t *, uaddr, int, futex_op,
 		if (val3 != UINT32_MAX)
 			return -ENOSYS;
 
-		if (timeout)
+		if (timeout) {
+			if (unlikely(timeout->tv_sec < 0 ||
+				     timeout->tv_nsec < 0 ||
+				     timeout->tv_nsec >= UKARCH_NSEC_PER_SEC))
+				return -EINVAL;
 			timeout_ns = ukarch_time_sec_to_nsec(timeout->tv_sec)
 				     + timeout->tv_nsec;
+			if (futex_op & FUTEX_CLOCK_REALTIME)
+				timeout_ns = rt_deadline_to_mono(timeout_ns);
+		}
 
 		return futex_wait(uaddr, val, timeout ? &timeout_ns : NULL);
 
