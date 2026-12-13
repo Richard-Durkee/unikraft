@@ -272,6 +272,40 @@ static inline int memzero_brk_inrange(__uptr cur_brk, __uptr addr)
 #endif /* !(CONFIG_LIBUKVMEM && CONFIG_LIBPOSIX_PROCESS_BRK_DEC_DONTNEED) */
 #endif /* CONFIG_LIBPOSIX_PROCESS_BRK_INC_MEMZERO */
 
+#if CONFIG_LIBPOSIX_PROCESS_EXECVE
+/**
+ * Give the image execve() loads an empty break, as Linux does, instead of the
+ * break and the heap pages of the image it replaces. With DEC_DONTNEED the
+ * old pages are freed; otherwise they are zeroed when the break moves over
+ * them again. Without INC_MEMZERO nothing would zero them, so the new image
+ * keeps the old break. Called once execve() can no longer fail and the
+ * process's other threads are gone, so nothing touches the old heap any more.
+ */
+void pprocess_brk_execve(struct posix_process *pprocess)
+{
+#if CONFIG_LIBPOSIX_PROCESS_BRK_INC_MEMZERO
+	__typeof__(pprocess->brk_ctx) *ctx;
+
+	UK_ASSERT(pprocess);
+	ctx = &pprocess->brk_ctx;
+	if (!ctx->base)
+		return;
+
+	uk_mutex_lock(&ctx->mtx);
+	/* Should the old pages fail to be freed, the new image starts its
+	 * break where the old one ended, as brk() keeps the break when that
+	 * fails: the memory above the break is clean, below it may not be.
+	 */
+	if (!ctx->pos || !memzero_brk_inrange((__uptr)ctx->base + ctx->pos,
+					      (__uptr)ctx->base))
+		ctx->pos = 0;
+	uk_mutex_unlock(&ctx->mtx);
+#else /* !CONFIG_LIBPOSIX_PROCESS_BRK_INC_MEMZERO */
+	(void)pprocess;
+#endif /* !CONFIG_LIBPOSIX_PROCESS_BRK_INC_MEMZERO */
+}
+#endif /* CONFIG_LIBPOSIX_PROCESS_EXECVE */
+
 UK_LLSYSCALL_R_DEFINE(void *, brk, void *, addr)
 {
 	struct posix_process *pprocess;

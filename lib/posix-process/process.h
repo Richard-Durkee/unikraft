@@ -295,6 +295,11 @@ int pprocess_raise_clone_event(struct posix_process_clone_event_data *data);
  *         or negative value on error.
  */
 int pprocess_raise_execve_event(struct posix_process_execve_event_data *data);
+
+#if CONFIG_LIBPOSIX_PROCESS_BRK && CONFIG_LIBPOSIX_PROCESS_EXECVE
+/* Empty the break of a process whose execve() can no longer fail */
+void pprocess_brk_execve(struct posix_process *pprocess);
+#endif /* CONFIG_LIBPOSIX_PROCESS_BRK && CONFIG_LIBPOSIX_PROCESS_EXECVE */
 #endif /* CONFIG_LIBPOSIX_PROCESS_EXECVE */
 
 /**

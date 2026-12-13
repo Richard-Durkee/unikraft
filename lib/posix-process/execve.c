@@ -207,6 +207,9 @@ UK_SYSCALL_R_E_DEFINE(int, execve, const char *, pathname,
 		goto err_abort_image;
 	}
 	pprocess_cleanup(uk_pprocess_current());
+#if CONFIG_LIBPOSIX_PROCESS_BRK
+	pprocess_brk_execve(uk_pprocess_current());
+#endif /* CONFIG_LIBPOSIX_PROCESS_BRK */
 
 	/* Prepare switch to the new context.
 	 *
