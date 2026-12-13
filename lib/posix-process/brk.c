@@ -29,8 +29,15 @@ static inline int pprocess_brk_init_zone(struct posix_process *pprocess)
 	__vaddr_t va = UK_PAGING_VADDR_ANY;
 	int rc;
 
-	rc = uk_vma_map_anon(uk_vas_get_active(), &va, HEAP_LEN,
-			     UK_PAGING_PAGE_ATTR_PROT_RW, 0, "brk VMA");
+	/* With an owner, the program's faults here leave the kernel the
+	 * frames ukvmem keeps for it, as faults in its mmap()ed memory do.
+	 * Not the process's mmap owner: a vfork()ed child shares its
+	 * parent's until it execs, and the region goes with this process
+	 * alone, in pprocess_brk_free().
+	 */
+	rc = uk_vma_map_owned(uk_vas_get_active(), &va, HEAP_LEN,
+			      UK_PAGING_PAGE_ATTR_PROT_RW, 0, "brk VMA",
+			      &uk_vma_anon_ops, __NULL, &pprocess->brk_ctx);
 	if (unlikely(rc))
 		return rc;
 
