@@ -895,8 +895,14 @@ hostsock_recvfrom(posix_sock *sock, void *restrict buf, size_t len,
 	p[1].type = HL_PV_HLINT;
 	p[1].i32_val = MIN(len, g_payload_max - HOSTSOCK_RECV_HDR - 1);
 
+	/* A reply holds at most what was asked for plus its header.  Size its
+	 * buffer to that: a parked receive allocates its own reply storage of
+	 * this size (hl_async_enqueue()), and the host's largest transfer is
+	 * far more than a small read needs.
+	 */
+	__sz cap = MIN((__sz)p[1].i32_val + HOSTSOCK_RECV_HDR, g_payload_max);
 	int rc = hl_hcall_net_vecbytes("net_recvfrom", p, 2,
-				      g_recv_buf, g_payload_max, &rlen);
+				      g_recv_buf, cap, &rlen);
 	if (rc < 0)
 		return rc;
 
