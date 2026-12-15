@@ -870,8 +870,11 @@ hostsock_recvfrom(posix_sock *sock, void *restrict buf, size_t len,
 	/* The host end went away with the process that was checkpointed:
 	 * end of file, the same as a peer that closed.
 	 */
-	if (sock_dead(sock))
+	if (sock_dead(sock)) {
+		if (from && fromlen)
+			*fromlen = 0;
 		return 0;
+	}
 
 	/*
 	 * Check readiness — a blocking recv host call would freeze the
@@ -910,14 +913,22 @@ hostsock_recvfrom(posix_sock *sock, void *restrict buf, size_t len,
 	if (nbytes < 0)
 		return nbytes;
 
-	/* Decode the source address. */
-	size_t addr_consumed = 0;
+	/* Skip the packed source address whatever the caller gets of it.  A
+	 * stream's reply carries an empty one (family 0), which unpack_addr()
+	 * does not decode, nor one that does not fit *fromlen: the caller is
+	 * then told there is no address, as Linux tells a TCP recvfrom(),
+	 * instead of the record being taken for data.
+	 */
+	if (rlen < 4 + 7)
+		return -EIO;
 
-	if (rlen > 4 && from && fromlen)
-		addr_consumed = unpack_addr(g_recv_buf, rlen, 4, from, fromlen);
-	else if (rlen > 4)
-		/* Skip the addr even if caller doesn't want it. */
-		addr_consumed = 7 + (rlen > 10 ? g_recv_buf[10] : 0);
+	size_t addr_consumed = 7 + g_recv_buf[10];
+
+	if (4 + addr_consumed > rlen)
+		return -EIO;
+	if (from && fromlen &&
+	    !unpack_addr(g_recv_buf, rlen, 4, from, fromlen))
+		*fromlen = 0;
 
 	/* Copy received data. */
 	size_t data_off = 4 + addr_consumed;
@@ -1193,12 +1204,16 @@ hostsock_recvmsg(posix_sock *sock, struct msghdr *msg, int flags)
 		return 0;
 
 	socklen_t addrlen = msg->msg_namelen;
+	ssize_t ret = hostsock_recvfrom(sock,
+					msg->msg_iov[0].iov_base,
+					msg->msg_iov[0].iov_len,
+					flags,
+					msg->msg_name, &addrlen);
 
-	return hostsock_recvfrom(sock,
-				msg->msg_iov[0].iov_base,
-				msg->msg_iov[0].iov_len,
-				flags,
-				msg->msg_name, &addrlen);
+	/* What recvfrom() reports of the address, 0 for none. */
+	if (ret >= 0 && msg->msg_name)
+		msg->msg_namelen = addrlen;
+	return ret;
 }
 
 static int
