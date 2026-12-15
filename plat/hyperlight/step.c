@@ -197,14 +197,22 @@ static void hl_emit_yield(__u64 ns)
  */
 static const char hl_step_fn_name[] = "step";
 static const char hl_async_step_fn_name[] = "step_async";
+
+/* The host-call ABI this kernel speaks, which the host must speak too.
+ * 2: a net_recvfrom reply carries the bytes its socket still holds.
+ */
+#define HL_ASYNC_ABI_VERSION 2
+
 static void hl_async_init(void)
 {
 #if CONFIG_LIBDEVFS
-	struct hl_param p = { .type = HL_PV_HLULONG, .u64_val = 1 };
+	struct hl_param p = {
+		.type = HL_PV_HLULONG, .u64_val = HL_ASYNC_ABI_VERSION
+	};
 	__u64 version = 0;
 
 	if (hl_hcall_ulong("AsyncHostCallInit", &p, 1, &version) < 0 ||
-	    version != 1)
+	    version != HL_ASYNC_ABI_VERSION)
 		UK_CRASH("incompatible async host-call ABI\n");
 	hl_async_batch_init();
 #endif

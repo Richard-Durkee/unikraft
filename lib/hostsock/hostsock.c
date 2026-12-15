@@ -43,10 +43,16 @@ static __u8 *g_recv_buf;	/* a net_recvfrom result */
 static __u8 *g_send_buf;	/* gathered iovecs for net_send */
 static __sz g_payload_max;	/* size of each; the most one call carries */
 
-/* A net_recvfrom result is an i32 count, an optional address (7-byte
+/* A net_recvfrom result is an i32 count; on success the bytes the host's
+ * socket still held right after the read (u32), an optional address (7-byte
  * prefix plus up to 16 address bytes, see unpack_addr), then the data.
  */
-#define HOSTSOCK_RECV_HDR (4 + 7 + 16)
+#define HOSTSOCK_RECV_HDR (4 + 4 + 7 + 16)
+/* The least a receive asks for, given the room, whatever the host said is
+ * waiting: enough for most messages in one read, and for the largest
+ * datagram, which a shorter read would cut off.
+ */
+#define HOSTSOCK_RECV_FIRST 65536U
 
 static int hostsock_bufs_init(void)
 {
@@ -94,6 +100,7 @@ struct hostsock {
 	int reuseaddr, reuseport;	/* SOL_SOCKET options to replay */
 	posix_sock *psock;		/* its file, once poll_setup() saw it */
 	int revents;
+	__u32 recv_left;		/* stream bytes the last receive left */
 	struct uk_list_head list;	/* on hostsock_all */
 };
 
@@ -461,6 +468,37 @@ static void hostsock_sent(posix_sock *sock, __s32 ret, size_t len)
 	(void)ret; (void)len;
 #endif
 	hostsock_refresh(sock, POLLOUT);
+}
+
+/* After a read; @left: the bytes the host said its socket still held.
+ *
+ * The same idea as hostsock_sent(), for reads, but exact: the host looked
+ * right after the read.  Keep the published POLLIN, so the next recv goes
+ * straight to the host instead of first waiting for the readiness worker
+ * to probe again (one more VM halt and entry per read).  Should another
+ * reader drain the host socket first, the host read is nonblocking and
+ * returns EAGAIN, whose refresh drops the bit, so a reader never spins on
+ * a stale "readable".  Otherwise refresh as before.
+ */
+static void hostsock_received(posix_sock *sock, __u32 left)
+{
+#if CONFIG_LIBDEVFS
+	struct hostsock *hs = hs_of(sock);
+
+	/* Unlike hostsock_sent(), no worker look: the host just looked.  Set
+	 * the bit again all the same, without asking the host: setting it is
+	 * what notifies, and an edge-triggered epoll waiter that stopped after
+	 * a short read waits for that edge, as a refresh and rescan gave it.
+	 */
+	if (left && !sock_dead(sock) &&
+	    (hs->revents & (POLLIN | HOSTSOCK_ERR)) == POLLIN) {
+		posix_sock_event_set(sock, UKFD_POLLIN);
+		return;
+	}
+#else
+	(void)left;
+#endif
+	hostsock_refresh(sock, POLLIN);
 }
 
 /* ── Host calls shared by the socket ops and hostsock_resume() ───── */
@@ -898,8 +936,13 @@ hostsock_recvfrom(posix_sock *sock, void *restrict buf, size_t len,
 	/* A reply holds at most what was asked for plus its header.  Size its
 	 * buffer to that: a parked receive allocates its own reply storage of
 	 * this size (hl_async_enqueue()), and the host's largest transfer is
-	 * far more than a small read needs.
+	 * far more than a small read needs.  Nor does a large @len mean much
+	 * data (an event loop passes the same large buffer for every message),
+	 * so ask for more than HOSTSOCK_RECV_FIRST only when the last reply
+	 * said that more than that waits, and then for that much.
 	 */
+	p[1].i32_val = MIN((__u32)p[1].i32_val,
+			   MAX(hs_of(sock)->recv_left, HOSTSOCK_RECV_FIRST));
 	__sz cap = MIN((__sz)p[1].i32_val + HOSTSOCK_RECV_HDR, g_payload_max);
 	int rc = hl_hcall_net_vecbytes("net_recvfrom", p, 2,
 				      g_recv_buf, cap, &rlen);
@@ -910,12 +953,20 @@ hostsock_recvfrom(posix_sock *sock, void *restrict buf, size_t len,
 		return -EIO;
 
 	__s32 nbytes = rd_i32(g_recv_buf, 0);
+	__u32 left = nbytes > 0 && rlen >= 8 ? (__u32)rd_i32(g_recv_buf, 4) : 0;
+
+	/* One datagram never needs more than HOSTSOCK_RECV_FIRST, and some
+	 * hosts count every one that is queued.
+	 */
+	hs_of(sock)->recv_left =
+		(hs_of(sock)->type & 0xff) == SOCK_DGRAM ? 0 : left;
 
 	/* Clear stale readiness and request a worker probe to rearm host
-	 * interests. Refresh never parks or touches g_recv_buf; copy the
+	 * interests, unless the host said more is waiting (see
+	 * hostsock_received()). Neither parks or touches g_recv_buf; copy the
 	 * received bytes below before another guest thread can use it.
 	 */
-	hostsock_refresh(sock, POLLIN);
+	hostsock_received(sock, left);
 	if (nbytes < 0)
 		return nbytes;
 
@@ -925,19 +976,19 @@ hostsock_recvfrom(posix_sock *sock, void *restrict buf, size_t len,
 	 * then told there is no address, as Linux tells a TCP recvfrom(),
 	 * instead of the record being taken for data.
 	 */
-	if (rlen < 4 + 7)
+	if (rlen < 8 + 7)
 		return -EIO;
 
-	size_t addr_consumed = 7 + g_recv_buf[10];
+	size_t addr_consumed = 7 + g_recv_buf[14];
 
-	if (4 + addr_consumed > rlen)
+	if (8 + addr_consumed > rlen)
 		return -EIO;
 	if (from && fromlen &&
-	    !unpack_addr(g_recv_buf, rlen, 4, from, fromlen))
+	    !unpack_addr(g_recv_buf, rlen, 8, from, fromlen))
 		*fromlen = 0;
 
 	/* Copy received data. */
-	size_t data_off = 4 + addr_consumed;
+	size_t data_off = 8 + addr_consumed;
 	size_t data_avail = rlen > data_off ? rlen - data_off : 0;
 	size_t copy = data_avail < len ? data_avail : len;
 
